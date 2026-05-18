@@ -1,0 +1,10 @@
+# dataset path
+train: datasets/custom/images/train
+val: datasets/custom/images/val
+test: datasets/custom/images/test
+
+# number of classes
+nc: 4
+
+# class names
+names: ['combustion_and_hpt_casing', 'combustion_lining', 'lpt_casing', 'hp_core_casing']

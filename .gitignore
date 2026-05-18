@@ -1,0 +1,103 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Python packaging and virtual environments
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+.venv/
+venv/
+env/
+ENV/
+pip-wheel-metadata/
+
+# Native/CMake/CUDA build artifacts
+mycpp/build/
+bundlesdf/mycuda/build/
+bundlesdf/mycuda/**/*.so
+bundlesdf/mycuda/**/*.o
+bundlesdf/mycuda/**/*.cuo
+bundlesdf/mycuda/**/*.a
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+*.so
+*.dylib
+*.dll
+
+# Local runtime outputs
+temp/torch_extensions_runtime/
+temp/*
+!temp/.gitkeep
+handeye_calibration/temp/*
+!handeye_calibration/temp/handeye_result.json
+debug_*/
+Record/
+vis/
+runs/
+outputs/
+results/
+logs/
+wandb/
+tensorboard/
+
+# Model weights, checkpoints, datasets, and generated arrays
+*.pt
+*.pth
+*.onnx
+*.engine
+*.ckpt
+*.h5
+*.hdf5
+*.pkl
+*.pickle
+*.npy
+*.npz
+*.bin
+*.safetensors
+weights/**/*.pt
+weights/**/*.pth
+weights/**/*.onnx
+weights/**/*.engine
+!weights/**/config.yml
+
+# Large recordings and generated media
+*.mkv
+*.mp4
+*.avi
+*.mov
+*.bag
+*.m4v
+*.webm
+*.pcd
+*.ply
+
+# Local machine configuration and secrets
+.env
+.env.*
+!.env.example
+*.local.yaml
+*.local.yml
+*.secret.*
+
+# Assistant/local workspace metadata
+.codex/
+.agents/
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

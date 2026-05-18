@@ -1,0 +1,24 @@
+dataset:
+  image_dir: ./samples/images
+  robot_pose_dir: ./samples/robot_poses
+  image_glob: "*.png"
+  debug_dir: ./temp/board_debug
+
+camera:
+  K_path: ../parameter/cam_K.txt
+  dist_path: ./samples/camera/dist_color.json
+
+target:
+  type: chessboard
+  pattern_size: [11, 8]
+  square_size_m: 0.01
+  # 如果你用的是单个 ArUco 标记，把上面三行替换成下面四行：
+  # type: aruco_single
+  # dictionary: DICT_4X4_50
+  # marker_id: 0
+  # marker_length_m: 0.04
+
+handeye:
+  min_samples: 8
+  methods: [TSAI, PARK, HORAUD, ANDREFF, DANIILIDIS]
+  output_path: ./temp/handeye_result.json
