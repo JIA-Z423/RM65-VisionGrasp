@@ -24,7 +24,7 @@
 查看状态预览：
 
 ```bash
-python gripper_control/gripper_cli.py --command status --rm_host 192.168.10.18
+python gripper_control/gripper_cli.py --command status --rm_host <RM65_IP>
 ```
 
 真实读取状态：
@@ -32,7 +32,7 @@ python gripper_control/gripper_cli.py --command status --rm_host 192.168.10.18
 ```bash
 python gripper_control/gripper_cli.py \
   --command status \
-  --rm_host 192.168.10.18 \
+  --rm_host <RM65_IP> \
   --execute
 ```
 
@@ -41,7 +41,7 @@ python gripper_control/gripper_cli.py \
 ```bash
 python gripper_control/gripper_cli.py \
   --command close_until_object \
-  --rm_host 192.168.10.18 \
+  --rm_host <RM65_IP> \
   --force 50 \
   --speed 30 \
   --execute

@@ -148,7 +148,7 @@ class RM65SocketClientTests(unittest.TestCase):
             self.skipTest("当前环境未安装 numpy，跳过 handeye_runtime 兼容性验证")
         sample_document = rm65_socket_client.build_handeye_sample_document(
             sample_id="sample_001",
-            host="192.168.1.18",
+            host="192.0.2.10",
             port=8080,
             work_frame_name="Base",
             arm_state_reply=self.arm_state_reply,

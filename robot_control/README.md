@@ -46,7 +46,7 @@ python robot_control/get_foundationpose_all_part_poses.py \
 python robot_control/move_rm65_above_new_part.py \
   --part_name combustion_lining \
   --pose_json_file temp/pose.json \
-  --rm_host 192.168.10.18
+  --rm_host <RM65_IP>
 ```
 
 真实执行时增加：
@@ -63,7 +63,7 @@ python robot_control/move_rm65_above_new_part.py \
   --use_live_pose \
   --vision_device_id 1 \
   --vision_init_mask_source sam \
-  --rm_host 192.168.10.18 \
+  --rm_host <RM65_IP> \
   --enable_grasp
 ```
 
