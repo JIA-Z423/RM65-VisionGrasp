@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +115,23 @@ def build_chessboard_object_points(pattern_size: tuple[int, int], square_size_m:
     grid = np.mgrid[0:cols, 0:rows].T.reshape(-1, 2)
     object_points[:, :2] = grid * float(square_size_m)
     return object_points
+
+
+def build_chessboard_180_flip_transform(target_cfg: dict[str, Any]) -> np.ndarray:
+    pattern_size = tuple(int(v) for v in target_cfg["pattern_size"])
+    square_size_m = float(target_cfg["square_size_m"])
+    cols, rows = pattern_size
+    return make_transform(
+        np.array(
+            [
+                [-1.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float64,
+        ),
+        [(cols - 1) * square_size_m, (rows - 1) * square_size_m, 0.0],
+    )
 
 
 def _aruco_dictionary(dict_name: str) -> cv2.aruco.Dictionary:
@@ -433,6 +451,235 @@ def solve_eye_to_hand(
     return validate_rigid_transform("T_base_camera", make_transform(rotation, np.asarray(translation).reshape(3)))
 
 
+def solve_requested_methods(
+    samples: list[dict[str, Any]],
+    requested_methods: list[str],
+    motion_diagnostics: dict[str, Any] | None = None,
+    print_failures: bool = True,
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    method_results: dict[str, dict[str, Any]] = {}
+    method_failures: dict[str, str] = {}
+    for method_name in requested_methods:
+        method_flag = METHOD_NAME_TO_FLAG[method_name]
+        try:
+            base_camera_transform = solve_eye_to_hand(samples, method_flag, motion_diagnostics)
+            consistency = evaluate_gripper_target_constancy(samples, base_camera_transform)
+        except Exception as exc:
+            method_failures[method_name] = str(exc)
+            if print_failures:
+                print(f"WARNING: method {method_name} failed")
+                print(exc)
+            continue
+        method_results[method_name] = {
+            "T_base_camera": base_camera_transform,
+            "consistency": consistency,
+        }
+    return method_results, method_failures
+
+
+def select_best_method(method_results: dict[str, dict[str, Any]]) -> str:
+    return min(
+        method_results,
+        key=lambda name: (
+            method_results[name]["consistency"]["translation_std_mm"],
+            method_results[name]["consistency"]["rotation_std_deg"],
+        ),
+    )
+
+
+def _score_method_results(method_results: dict[str, dict[str, Any]]) -> tuple[float, float]:
+    if not method_results:
+        return (math.inf, math.inf)
+    selected_method = select_best_method(method_results)
+    consistency = method_results[selected_method]["consistency"]
+    return (float(consistency["translation_std_mm"]), float(consistency["rotation_std_deg"]))
+
+
+def _normalize_flip_mask(mask: list[bool]) -> list[bool]:
+    if not mask or not mask[0]:
+        return list(mask)
+    return [not value for value in mask]
+
+
+def apply_chessboard_flip_mask(
+    samples: list[dict[str, Any]],
+    flip_mask: list[bool],
+    flip_transform: np.ndarray,
+) -> list[dict[str, Any]]:
+    if len(samples) != len(flip_mask):
+        raise ValueError("flip_mask length must match samples length")
+    corrected_samples: list[dict[str, Any]] = []
+    for sample, should_flip in zip(samples, flip_mask):
+        corrected_sample = dict(sample)
+        corrected_sample["chessboard_flipped_180"] = bool(should_flip)
+        if should_flip:
+            corrected_sample["T_camera_target"] = validate_rigid_transform(
+                f"sample[{sample['sample']}].T_camera_target_flipped_180",
+                sample["T_camera_target"] @ flip_transform,
+            )
+        corrected_samples.append(corrected_sample)
+    return corrected_samples
+
+
+def _flip_search_candidate_summary(
+    flip_mask: list[bool],
+    method_results: dict[str, dict[str, Any]],
+    method_failures: dict[str, str],
+) -> dict[str, Any]:
+    if method_results:
+        selected_method = select_best_method(method_results)
+        consistency = method_results[selected_method]["consistency"]
+        score = {
+            "translation_std_mm": float(consistency["translation_std_mm"]),
+            "rotation_std_deg": float(consistency["rotation_std_deg"]),
+            "selected_method": selected_method,
+        }
+    else:
+        score = {
+            "translation_std_mm": None,
+            "rotation_std_deg": None,
+            "selected_method": "",
+        }
+    return {
+        "flip_mask": list(flip_mask),
+        "score": score,
+        "method_failures": dict(method_failures),
+    }
+
+
+def search_chessboard_flip_solution(
+    samples: list[dict[str, Any]],
+    target_cfg: dict[str, Any],
+    requested_methods: list[str],
+    handeye_cfg: dict[str, Any],
+    motion_diagnostics: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, str], dict[str, Any]]:
+    raw_search_cfg = handeye_cfg.get("chessboard_flip_search", {})
+    if isinstance(raw_search_cfg, bool):
+        search_cfg = {"enabled": raw_search_cfg}
+    elif isinstance(raw_search_cfg, dict):
+        search_cfg = raw_search_cfg
+    else:
+        search_cfg = {}
+    enabled = bool(search_cfg.get("enabled", True))
+    flip_transform = build_chessboard_180_flip_transform(target_cfg)
+    base_document = {
+        "enabled": enabled,
+        "reason": "",
+        "search_strategy": "disabled",
+        "global_flip_equivalence": (
+            "sample[0] is fixed unflipped; flipping every sample is an equivalent target-frame convention"
+        ),
+        "flip_transform_target_frame": ndarray_to_builtin(flip_transform),
+        "evaluated_candidates": 0,
+        "baseline": {},
+        "selected": {},
+        "per_sample": [],
+    }
+    if not enabled:
+        method_results, method_failures = solve_requested_methods(
+            samples,
+            requested_methods,
+            motion_diagnostics,
+            print_failures=True,
+        )
+        base_document["reason"] = "disabled by handeye.chessboard_flip_search.enabled"
+        base_document["selected"] = _flip_search_candidate_summary(
+            [False] * len(samples),
+            method_results,
+            method_failures,
+        )
+        return samples, method_results, method_failures, base_document
+
+    cache: dict[tuple[bool, ...], tuple[dict[str, dict[str, Any]], dict[str, str]]] = {}
+
+    def evaluate_mask(mask: list[bool]) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+        normalized_mask = tuple(_normalize_flip_mask(mask))
+        if normalized_mask not in cache:
+            candidate_samples = apply_chessboard_flip_mask(samples, list(normalized_mask), flip_transform)
+            cache[normalized_mask] = solve_requested_methods(
+                candidate_samples,
+                requested_methods,
+                motion_diagnostics,
+                print_failures=False,
+            )
+        return cache[normalized_mask]
+
+    sample_count = len(samples)
+    baseline_mask = [False] * sample_count
+    baseline_results, baseline_failures = evaluate_mask(baseline_mask)
+    best_mask = baseline_mask
+    best_results = baseline_results
+    best_failures = baseline_failures
+    best_score = _score_method_results(best_results)
+
+    exhaustive_variable_limit = int(search_cfg.get("exhaustive_variable_limit", 12))
+    if sample_count - 1 <= exhaustive_variable_limit:
+        search_strategy = "exhaustive"
+        for bits in range(1 << max(sample_count - 1, 0)):
+            mask = [False] * sample_count
+            for index in range(1, sample_count):
+                mask[index] = bool(bits & (1 << (index - 1)))
+            method_results, method_failures = evaluate_mask(mask)
+            score = _score_method_results(method_results)
+            if score < best_score:
+                best_mask = list(mask)
+                best_results = method_results
+                best_failures = method_failures
+                best_score = score
+    else:
+        search_strategy = "coordinate_descent"
+        max_coordinate_passes = int(search_cfg.get("max_coordinate_passes", 6))
+        seeds = [baseline_mask]
+        seeds.extend(
+            [[index == seed_index for index in range(sample_count)] for seed_index in range(1, sample_count)]
+        )
+        for seed in seeds:
+            current_mask = _normalize_flip_mask(seed)
+            current_results, _ = evaluate_mask(current_mask)
+            current_score = _score_method_results(current_results)
+            for _ in range(max_coordinate_passes):
+                pass_best_mask = current_mask
+                pass_best_score = current_score
+                for index in range(1, sample_count):
+                    trial_mask = list(current_mask)
+                    trial_mask[index] = not trial_mask[index]
+                    trial_results, _ = evaluate_mask(trial_mask)
+                    trial_score = _score_method_results(trial_results)
+                    if trial_score < pass_best_score:
+                        pass_best_mask = _normalize_flip_mask(trial_mask)
+                        pass_best_score = trial_score
+                if pass_best_score >= current_score:
+                    break
+                current_mask = pass_best_mask
+                current_score = pass_best_score
+            current_results, current_failures = evaluate_mask(current_mask)
+            current_score = _score_method_results(current_results)
+            if current_score < best_score:
+                best_mask = current_mask
+                best_results = current_results
+                best_failures = current_failures
+                best_score = current_score
+
+    corrected_samples = apply_chessboard_flip_mask(samples, best_mask, flip_transform)
+    selected_summary = _flip_search_candidate_summary(best_mask, best_results, best_failures)
+    selected_summary["flipped_samples"] = [
+        sample["sample"] for sample, should_flip in zip(samples, best_mask) if should_flip
+    ]
+    search_document = {
+        **base_document,
+        "search_strategy": search_strategy,
+        "evaluated_candidates": len(cache),
+        "baseline": _flip_search_candidate_summary(baseline_mask, baseline_results, baseline_failures),
+        "selected": selected_summary,
+        "per_sample": [
+            {"sample": sample["sample"], "flipped_180": bool(should_flip)}
+            for sample, should_flip in zip(samples, best_mask)
+        ],
+    }
+    return corrected_samples, best_results, best_failures, search_document
+
+
 def build_result_document(
     config: dict[str, Any],
     selected_method: str,
@@ -441,6 +688,7 @@ def build_result_document(
     skipped: list[dict[str, str]],
     motion_diagnostics: dict[str, Any] | None = None,
     method_failures: dict[str, str] | None = None,
+    chessboard_flip_search: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     selected = method_results[selected_method]
     selected_transform = ensure_transform4x4(selected["T_base_camera"])
@@ -466,6 +714,7 @@ def build_result_document(
         "skipped_samples": skipped,
         "motion_diagnostics": ndarray_to_builtin(motion_diagnostics or {}),
         "method_failures": dict(method_failures or {}),
+        "chessboard_flip_search": ndarray_to_builtin(chessboard_flip_search or {}),
         "assumptions": {
             "robot_pose_interpretation": "输入 RM65 pose 被视为 T_base_gripper（机器人报告坐标系到 base 的位姿）",
             "handeye_mode": "eye-to-hand",
@@ -512,35 +761,42 @@ def main() -> None:
             "For eye-to-hand capture, the board must be rigidly attached to the robot gripper/end-effector."
         )
 
-    requested_methods = [str(name).upper() for name in handeye_cfg.get("methods", ["TSAI", "PARK", "HORAUD", "ANDREFF", "DANIILIDIS"])]
-    method_results: dict[str, dict[str, Any]] = {}
-    method_failures: dict[str, str] = {}
-    for method_name in requested_methods:
-        method_flag = METHOD_NAME_TO_FLAG[method_name]
-        try:
-            base_camera_transform = solve_eye_to_hand(samples, method_flag, motion_diagnostics)
-            consistency = evaluate_gripper_target_constancy(samples, base_camera_transform)
-        except Exception as exc:
-            method_failures[method_name] = str(exc)
-            print(f"WARNING: method {method_name} failed")
-            print(exc)
-            continue
-        method_results[method_name] = {
-            "T_base_camera": base_camera_transform,
-            "consistency": consistency,
-        }
+    requested_methods = [
+        str(name).upper()
+        for name in handeye_cfg.get("methods", ["TSAI", "PARK", "HORAUD", "ANDREFF", "DANIILIDIS"])
+    ]
+    target_type = str(target_cfg["type"]).lower()
+    chessboard_flip_search: dict[str, Any] = {
+        "enabled": False,
+        "reason": f"target.type is {target_type}, not chessboard",
+    }
+    if target_type == "chessboard":
+        samples, method_results, method_failures, chessboard_flip_search = search_chessboard_flip_solution(
+            samples,
+            target_cfg,
+            requested_methods,
+            handeye_cfg,
+            motion_diagnostics,
+        )
+        motion_diagnostics = diagnose_sample_motion(samples)
+        print("After chessboard flip search:")
+        print(format_motion_diagnostics(motion_diagnostics))
+        selected_flip = chessboard_flip_search.get("selected", {})
+        flipped_samples = selected_flip.get("flipped_samples", [])
+        print(f"Chessboard 180deg flipped samples: {flipped_samples}")
+    else:
+        method_results, method_failures = solve_requested_methods(
+            samples,
+            requested_methods,
+            motion_diagnostics,
+            print_failures=True,
+        )
 
     if not method_results:
         details = [f"- {method}: {message}" for method, message in method_failures.items()]
         raise RuntimeError("All hand-eye methods failed:\n" + "\n".join(details))
 
-    selected_method = min(
-        method_results,
-        key=lambda name: (
-            method_results[name]["consistency"]["translation_std_mm"],
-            method_results[name]["consistency"]["rotation_std_deg"],
-        ),
-    )
+    selected_method = select_best_method(method_results)
 
     result_document = build_result_document(
         config,
@@ -550,6 +806,7 @@ def main() -> None:
         skipped,
         motion_diagnostics=motion_diagnostics,
         method_failures=method_failures,
+        chessboard_flip_search=chessboard_flip_search,
     )
 
     output_path = resolve_path(config_dir, args.output or handeye_cfg.get("output_path", "handeye_result.json"))
