@@ -1,0 +1,99 @@
+default_target: combustion_lining
+pose_timeout_s: 90
+
+camera:
+  device_id: 0
+  color_resolution: 1536p
+  depth_mode: WFOV_2X2BINNED
+  fps: 30
+  intrinsics_path: parameter/cam_K.txt
+  distortion_path: null
+  scale: 0.67
+  exposure_usec: 65000
+  gain: 170
+  whitebalance: 5000
+  powerline_hz: 50
+  timeout_ms: 1000
+
+# The fixed camera's optical frame in RM65 Base.
+handeye_result: handeye_calibration/temp/handeye_result.json
+
+detection:
+  yolo_weights: weights/yolo/best_obj_zj.pt
+  sam_weights: weights/sam_vit_b_01ec64.pth
+  sam_model_type: vit_b
+  device: 'cuda:0'
+  confidence: 0.45
+  iou: 0.50
+  image_size: 640
+
+pose:
+  score_checkpoint: weights/2024-01-11-20-02-45/model_best.pth
+  score_config: weights/2024-01-11-20-02-45/config.yml
+  refine_checkpoint: weights/2023-10-28-18-33-37/model_best.pth
+  refine_config: weights/2023-10-28-18-33-37/config.yml
+  estimation_iterations: 1
+  tracking_iterations: 1
+  score_input_size: 96
+  refine_input_size: 96
+  score_crop_ratio: 1.00
+  refine_crop_ratio: 1.10
+
+# class_id matches the YOLO checkpoint. All bundled CAD files are in millimeters.
+targets:
+  combustion_and_hpt_casing:
+    class_id: 0
+    mesh_path: model/combustion_and_hpt_casing.obj
+    mesh_scale: 0.001
+  combustion_lining:
+    class_id: 1
+    mesh_path: model/combustion_lining.obj
+    mesh_scale: 0.001
+  lpt_casing:
+    class_id: 2
+    mesh_path: model/lpt_casing.obj
+    mesh_scale: 0.001
+  hp_core_casing:
+    class_id: 3
+    mesh_path: model/hp_core_casing.obj
+    mesh_scale: 0.001
+
+# Measured in Base, with the Arm_Tip tool frame. Heights are absolute TCP heights.
+grasp:
+  approach_z_mm: 130.0
+  pick_z_mm: 20.0
+  retreat_z_mm: 160.0
+  offset_x_mm: 0.0
+  offset_y_mm: -30.0
+  closing_direction_tool_deg: 31.321525451876802
+
+robot:
+  host: null
+  port: 8080
+  thread_mode: triple
+  log_level: 3
+  work_frame: Base
+  tool_frame: Arm_Tip
+  motion: movej_p
+  speed: 30
+  blend: 0
+  connect: 0
+  block: 1
+
+gripper:
+  modbus_port: 0
+  baudrate: 115200
+  timeout_tenths: 5
+  device_id: 1
+  default_force: 50
+  default_speed: 30
+  open_position: 1000
+  close_position: 0
+
+gripper_actions:
+  init_mode: auto
+  motion_timeout_s: 3.0
+  poll_interval_s: 0.05
+  pre_descent_settle_s: 0.8
+  grasp_settle_s: 0.8
+  pre_release_settle_s: 0.5

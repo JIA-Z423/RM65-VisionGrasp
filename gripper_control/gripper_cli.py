@@ -202,16 +202,5 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     return 0
 
 
-def main_with_default_command(default_command: str, argv: Optional[Sequence[str]] = None) -> int:
-    if default_command not in COMMAND_CHOICES:
-        raise ValueError(f"未知默认命令: {default_command}")
-    forwarded_argv = [default_command]
-    if argv is None:
-        forwarded_argv.extend(sys.argv[1:])
-    else:
-        forwarded_argv.extend(list(argv))
-    return main(forwarded_argv)
-
-
 if __name__ == "__main__":
     raise SystemExit(main())

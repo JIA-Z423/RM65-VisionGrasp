@@ -1,11 +1,12 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
 import contextlib
+import os
 import pickle
 import re
 import types
 from copy import deepcopy
-from pathlib import Path
+from pathlib import Path, PosixPath
 
 import torch
 import torch.nn as nn
@@ -1418,6 +1419,20 @@ class SafeUnpickler(pickle.Unpickler):
             return SafeClass
 
 
+class _CheckpointUnpickler(pickle.Unpickler):
+    """Read paths recorded by Windows training runs on POSIX."""
+
+    def find_class(self, module, name):
+        if os.name != "nt" and module == "pathlib" and name == "WindowsPath":
+            return PosixPath
+        return super().find_class(module, name)
+
+
+_checkpoint_pickle = types.ModuleType("_checkpoint_pickle")
+_checkpoint_pickle.Unpickler = _CheckpointUnpickler
+_checkpoint_pickle.load = pickle.load
+
+
 def torch_safe_load(weight, safe_only=False):
     """
     Attempt to load a PyTorch model with the torch.load() function. If a ModuleNotFoundError is raised, it catches the
@@ -1461,7 +1476,7 @@ def torch_safe_load(weight, safe_only=False):
                 with open(file, "rb") as f:
                     ckpt = torch_load(f, pickle_module=safe_pickle)
             else:
-                ckpt = torch_load(file, map_location="cpu")
+                ckpt = torch_load(file, map_location="cpu", pickle_module=_checkpoint_pickle)
 
     except ModuleNotFoundError as e:  # e.name is missing module name
         if e.name == "models":
@@ -1487,7 +1502,7 @@ def torch_safe_load(weight, safe_only=False):
             f"run a command with an official Ultralytics model, i.e. 'yolo predict model=yolo11n.pt'"
         )
         check_requirements(e.name)  # install missing module
-        ckpt = torch_load(file, map_location="cpu")
+        ckpt = torch_load(file, map_location="cpu", pickle_module=_checkpoint_pickle)
 
     if not isinstance(ckpt, dict):
         # File is likely a YOLO instance saved with i.e. torch.save(model, "saved_model.pt")

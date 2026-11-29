@@ -12,16 +12,19 @@ def _clamp(value: int, lower: int, upper: int) -> int:
     return max(lower, min(upper, int(value)))
 
 
-def _get_thread_mode_value(sdk: Any, thread_mode_name: str) -> Any:
-    mapping = {
-        "single": "RM_SINGLE_MODE_E",
-        "dual": "RM_DUAL_MODE_E",
-        "triple": "RM_TRIPLE_MODE_E",
+def connect_rm65(sdk: Any, host: str, port: int, thread_mode: str, log_level: int) -> Any:
+    modes = {
+        "single": sdk.rm_thread_mode_e.RM_SINGLE_MODE_E,
+        "dual": sdk.rm_thread_mode_e.RM_DUAL_MODE_E,
+        "triple": sdk.rm_thread_mode_e.RM_TRIPLE_MODE_E,
     }
-    try:
-        return getattr(sdk.rm_thread_mode_e, mapping[thread_mode_name])
-    except KeyError as exc:
-        raise ValueError(f"不支持的 thread_mode: {thread_mode_name}") from exc
+    if thread_mode not in modes:
+        raise ValueError(f"不支持的 thread_mode: {thread_mode}")
+    robot = sdk.RoboticArm(modes[thread_mode])
+    handle = robot.rm_create_robot_arm(host, int(port), int(log_level))
+    if handle is None or handle.id < 0:
+        raise RuntimeError("创建 RM65 连接句柄失败")
+    return robot
 
 
 def _ensure_zero(code: int, action: str) -> None:
@@ -212,11 +215,23 @@ class GripperTransportProtocol(Protocol):
 
 
 class RM65SDKGripperTransport:
-    def __init__(self, config: DHGripperConfig):
+    def __init__(
+        self,
+        config: DHGripperConfig,
+        *,
+        robot: Any | None = None,
+        sdk: Any | None = None,
+        write_attempts: int = 1,
+    ):
+        if (robot is None) != (sdk is None):
+            raise ValueError("共享连接时必须同时提供机器人句柄和 SDK 绑定")
+        if write_attempts < 1:
+            raise ValueError("write_attempts 必须至少为 1")
         self.config = config
-        self._sdk = None
-        self._robot = None
-        self._handle = None
+        self._sdk = sdk
+        self._robot = robot
+        self._owns_robot = robot is None
+        self._write_attempts = write_attempts
         self._modbus_ready = False
 
     def connect(self) -> None:
@@ -224,30 +239,29 @@ class RM65SDKGripperTransport:
             return
         if not self.config.rm_host:
             raise ValueError("执行夹爪指令时必须提供 rm_host")
-        self._sdk = load_official_sdk_bindings()
-        self._robot = self._sdk.RoboticArm(_get_thread_mode_value(self._sdk, self.config.thread_mode))
-        self._handle = self._robot.rm_create_robot_arm(
-            self.config.rm_host,
-            int(self.config.rm_port),
-            int(self.config.log_level),
+        sdk = load_official_sdk_bindings()
+        robot = connect_rm65(
+            sdk, self.config.rm_host, self.config.rm_port, self.config.thread_mode, self.config.log_level,
         )
-        if self._handle is None:
-            raise RuntimeError("创建 RM65 连接句柄失败")
+        self._sdk, self._robot = sdk, robot
 
     def disconnect(self) -> None:
         if self._robot is None:
             return
+        self._close_modbus()
+        if self._owns_robot:
+            try:
+                self._robot.rm_delete_robot_arm()
+            finally:
+                self._robot = None
+                self._sdk = None
+
+    def _close_modbus(self) -> None:
         if self._modbus_ready:
             try:
                 self._robot.rm_close_modbus_mode(int(self.config.modbus_port))
             except Exception:
                 pass
-        try:
-            self._robot.rm_delete_robot_arm()
-        finally:
-            self._robot = None
-            self._sdk = None
-            self._handle = None
             self._modbus_ready = False
 
     def configure_modbus(self, *, port_index: int, baudrate: int, timeout_tenths: int) -> None:
@@ -260,55 +274,39 @@ class RM65SDKGripperTransport:
         )
         self._modbus_ready = True
 
-    def _build_params(self, *, port_index: int, address: int, device_id: int, num: int) -> Any:
-        return self._sdk.rm_peripheral_read_write_params_t(
-            int(port_index),
-            int(address),
-            int(device_id),
-            int(num),
-        )
-
-    def write_register(self, *, port_index: int, address: int, value: int, device_id: int) -> None:
+    def _register_params(self, port_index: int, address: int, device_id: int) -> Any:
         self.configure_modbus(
             port_index=int(port_index),
             baudrate=int(self.config.baudrate),
             timeout_tenths=int(self.config.timeout_tenths),
         )
-        params = self._build_params(port_index=int(port_index), address=int(address), device_id=int(device_id), num=1)
-        _ensure_zero(
-            self._robot.rm_write_single_register(params, int(value)),
-            f"写寄存器 0x{int(address):04X}",
-        )
+        return self._sdk.rm_peripheral_read_write_params_t(int(port_index), int(address), int(device_id), 1)
+
+    def write_register(self, *, port_index: int, address: int, value: int, device_id: int) -> None:
+        for attempt in range(self._write_attempts):
+            params = self._register_params(port_index, address, device_id)
+            status = self._robot.rm_write_single_register(params, int(value))
+            if int(status) == 0:
+                return
+            if attempt + 1 < self._write_attempts:
+                self._close_modbus()
+                time.sleep(0.05)
+        _ensure_zero(status, f"写寄存器 0x{int(address):04X}")
 
     def read_register(self, *, port_index: int, address: int, device_id: int) -> int:
         max_attempts = 5
-        last_status = None
-        last_reply = None
         for attempt in range(max_attempts):
-            self.configure_modbus(
-                port_index=int(port_index),
-                baudrate=int(self.config.baudrate),
-                timeout_tenths=int(self.config.timeout_tenths),
-            )
-            params = self._build_params(port_index=int(port_index), address=int(address), device_id=int(device_id), num=1)
+            params = self._register_params(port_index, address, device_id)
             reply = self._robot.rm_read_holding_registers(params)
-            last_reply = reply
             if not isinstance(reply, tuple) or len(reply) != 2:
                 raise RuntimeError(f"读寄存器 0x{int(address):04X} 返回格式异常: {reply!r}")
             status, value = reply
-            last_status = int(status)
-            if last_status == 0:
+            if int(status) == 0:
                 return int(value)
-            if attempt < max_attempts - 1:
-                try:
-                    self._robot.rm_close_modbus_mode(int(self.config.modbus_port))
-                except Exception:
-                    pass
-                self._modbus_ready = False
-                time.sleep(0.05)
-                continue
-        _ensure_zero(int(last_status), f"读寄存器 0x{int(address):04X}")
-        raise RuntimeError(f"读寄存器 0x{int(address):04X} 最终失败，最后一次返回: {last_reply!r}")
+            if attempt + 1 == max_attempts:
+                _ensure_zero(status, f"读寄存器 0x{int(address):04X}")
+            self._close_modbus()
+            time.sleep(0.05)
 
 
 class DHGripper:

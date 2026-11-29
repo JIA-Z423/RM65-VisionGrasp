@@ -14,7 +14,6 @@ from pytorch3d.renderer.mesh.rasterize_meshes import barycentric_coordinates
 from pytorch3d.renderer.mesh.shader import SoftDepthShader, HardFlatShader
 from pytorch3d.renderer.mesh.textures import Textures
 from pytorch3d.structures import Meshes
-from scipy.interpolate import griddata
 import nvdiffrast.torch as dr
 import torch.nn.functional as F
 import torchvision
@@ -46,10 +45,6 @@ try:
   import mycpp.build.mycpp as mycpp
 except:
   mycpp = None
-try:
-  from bundlesdf.mycuda import common
-except:
-  common = None
 try:
   import warp as wp
   wp.init()
@@ -92,7 +87,6 @@ COLOR_MAP=np.array([[0, 0, 0], #Ignore
 
 
 def set_logging_format(level=logging.INFO):
-  importlib.reload(logging)
   FORMAT = '[%(funcName)s()] %(message)s'
   logging.basicConfig(level=level, format=FORMAT)
 
@@ -884,116 +878,6 @@ def sdg_load_bounding_box(file_path: str):
           "occlusion_ratio": occlusion_ratio,
       }
   return bbox_dict
-
-
-def texture_map_interpolation(tex_image_numpy):
-  all_channels = []
-  mask = np.all(tex_image_numpy == 0, axis=2)
-  x = np.arange(0, tex_image_numpy.shape[1])
-  y = np.arange(0, tex_image_numpy.shape[0])
-  xx, yy = np.meshgrid(x, y)
-  for each_channel in range(tex_image_numpy.shape[2]):
-      curr_channel = tex_image_numpy[:,:,each_channel]
-      x1 = xx[~mask]
-      y1 = yy[~mask]
-      newarr = curr_channel[~mask]
-      GD1 = griddata((x1, y1), newarr.ravel(), (xx, yy), method='nearest')
-      all_channels.append(GD1[:,:,np.newaxis].round().astype(np.uint8))
-  final_image = np.concatenate(all_channels, axis =-1)
-  return final_image
-
-
-
-class OctreeManager:
-  def __init__(self,pts=None,max_level=None,octree=None):
-    import kaolin
-    if octree is None:
-      pts_quantized = kaolin.ops.spc.quantize_points(pts.contiguous(), level=max_level)
-      self.octree = kaolin.ops.spc.unbatched_points_to_octree(pts_quantized, max_level, sorted=False)
-    else:
-      self.octree = octree
-    lengths = torch.tensor([len(self.octree)], dtype=torch.int32).cpu()
-    self.max_level, self.pyramids, self.exsum = kaolin.ops.spc.scan_octrees(self.octree,lengths)
-    self.finest_vox_size = 2.0/(2**self.max_level)
-    self.n_level = self.max_level+1
-    self.vox_point_all_levels = kaolin.ops.spc.generate_points(self.octree, self.pyramids, self.exsum)
-    self.point_hierarchy_dual, self.pyramid_dual = kaolin.ops.spc.unbatched_make_dual(self.vox_point_all_levels, self.pyramids[0])
-    self.trinkets, self.pointers_to_parent = kaolin.ops.spc.unbatched_make_trinkets(self.vox_point_all_levels, self.pyramids[0], self.point_hierarchy_dual, self.pyramid_dual)
-    self.n_vox = len(self.vox_point_all_levels)
-    self.n_corners = len(self.point_hierarchy_dual)
-
-    for level in range(self.n_level):
-      vox_pts = self.get_level_quantized_points(level)
-      corner_pts = self.get_level_corner_quantized_points(level)
-      logging.info(f'level:{level}, vox_pts:{vox_pts.shape}, corner_pts:{corner_pts.shape}')
-
-  def get_level_corner_quantized_points(self,level):
-    start = self.pyramid_dual[...,1,level]
-    num = self.pyramid_dual[...,0,level]
-    return self.point_hierarchy_dual[start:start+num]
-
-  def get_level_quantized_points(self,level):
-    start = self.pyramids[...,1,level]
-    num = self.pyramids[...,0,level]
-    return self.vox_point_all_levels[start:start+num]
-
-
-  def get_center_ids(self,x,level):
-    '''Get ids with 0 starting from current level's first point
-    '''
-    import kaolin
-    pidx = kaolin.ops.spc.unbatched_query(self.octree, self.exsum, x.float(), level, with_parents=False)
-    return pidx
-
-
-  def get_vox_size_at_level(self, level):
-    return 2.0/(2**level)
-
-
-  def draw(self,level, method='point'):
-    import kaolin
-    logging.info(f"level:{level}")
-    vox_size = self.get_vox_size_at_level(level)
-
-    if method=='point':
-      corner_coords = self.get_level_corner_quantized_points(level)
-      pts = corner_coords*vox_size - 1
-      mesh = trimesh.points.PointCloud(pts.data.cpu().numpy().reshape(-1,3))
-      return mesh
-
-
-  def ray_trace(self,rays_o,rays_d,level,debug=False):
-    """Octree is in normalized [-1,1] world coordinate frame
-    'rays_o': ray origin in normalized world coordinate system
-    'rays_d': (N,3) unit length ray direction in normalized world coordinate system
-    'octree': spc
-    @voxel_size: in the scale of [-1,1] space
-    Return:
-        ray_depths_in_out: traveling times, NOT the Z value; invalid will be zeros
-    """
-    from mycuda import common
-    import kaolin
-
-    ray_index, rays_pid, depth_in_out = kaolin.render.spc.unbatched_raytrace(self.octree,self.vox_point_all_levels,self.pyramids[0],self.exsum,rays_o,rays_d,level=level,return_depth=True,with_exit=True)
-    if ray_index.size()[0] == 0:
-      pdb.set_trace()
-      print("[WARNING] batch has 0 intersections!!")
-      ray_depths_in_out = torch.zeros((rays_o.shape[0],1,2))
-      rays_pid = -torch.ones_like(rays_o[:, :1])
-      rays_near = torch.zeros_like(rays_o[:, :1])
-      rays_far = torch.zeros_like(rays_o[:, :1])
-      return rays_near, rays_far, rays_pid, ray_depths_in_out
-
-    intersected_ray_ids,counts = torch.unique_consecutive(ray_index,return_counts=True)
-    max_intersections = counts.max().item()
-    start_poss = torch.cat([torch.tensor([0], device=counts.device),torch.cumsum(counts[:-1],dim=0)],dim=0)
-
-    ray_depths_in_out = common.postprocessOctreeRayTracing(ray_index.long().contiguous(),depth_in_out.contiguous(),intersected_ray_ids.long().contiguous(),start_poss.long().contiguous(), max_intersections, rays_o.shape[0])
-
-    rays_far = ray_depths_in_out[:,:,1].max(dim=-1)[0].reshape(-1,1)
-    rays_near = ray_depths_in_out[:,0,0].reshape(-1,1)
-
-    return rays_near, rays_far, rays_pid, ray_depths_in_out
 
 
 def make_yaml_dumpable(D):

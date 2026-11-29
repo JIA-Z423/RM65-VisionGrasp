@@ -198,27 +198,3 @@ def load_base_camera_transform(path_like: str | Path) -> np.ndarray:
 
 def apply_base_camera_transform(base_camera_transform: Any, camera_pose: Any) -> np.ndarray:
     return compose_transform(base_camera_transform, camera_pose)
-
-
-def build_pose_payload(
-    camera_pose_map: dict[Any, Any],
-    base_camera_transform: Any | None = None,
-    send_pose_frame: str = "camera",
-) -> dict[str, Any]:
-    send_pose_frame = send_pose_frame.lower()
-    if send_pose_frame not in {"camera", "base", "both"}:
-        raise ValueError("send_pose_frame 只支持 camera / base / both")
-    camera_payload = {str(key): ensure_transform4x4(value) for key, value in camera_pose_map.items()}
-    if send_pose_frame == "camera":
-        return ndarray_to_builtin(camera_payload)
-    if base_camera_transform is None:
-        raise ValueError("send_pose_frame 需要 base 或 both 时，必须提供 base_camera_transform")
-    base_camera_transform = ensure_transform4x4(base_camera_transform)
-    base_payload = {
-        str(key): apply_base_camera_transform(base_camera_transform, value)
-        for key, value in camera_payload.items()
-    }
-    if send_pose_frame == "base":
-        return ndarray_to_builtin(base_payload)
-    return ndarray_to_builtin({"camera": camera_payload, "base": base_payload})
-

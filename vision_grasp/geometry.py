@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import json
 import math
-from pathlib import Path
 from typing import Any
 
 import numpy as np
-import trimesh
 
 
 PART_LONG_AXIS_MODEL_AXIS = {
@@ -17,14 +14,8 @@ PART_LONG_AXIS_MODEL_AXIS = {
 
 # Based on the latest manual teach confirmation above Part_A, the gripper
 # closing direction is closer to +31.3 deg in the tool XY plane, not +45 deg.
-GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD = math.radians(31.321525451876802)
-GRIPPER_CLOSING_DIRECTION_TOOL_XY = np.array(
-    [
-        math.cos(GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD),
-        math.sin(GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD),
-    ],
-    dtype=np.float64,
-)
+GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_DEG = 31.321525451876802
+GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD = math.radians(GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_DEG)
 
 
 def normalize_angle_rad(angle_rad: float) -> float:
@@ -45,39 +36,6 @@ def _as_transform4x4(value: Any, *, field_name: str) -> np.ndarray:
     if array.shape != (4, 4):
         raise ValueError(f"{field_name} 必须是 4x4 变换矩阵，实际得到 {array.shape}")
     return array
-
-
-def parse_pose_payload_text(text: str) -> Any:
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"位姿 JSON 解析失败: {exc}") from exc
-
-
-def load_pose_payload(
-    *,
-    pose_json_text: str | None = None,
-    pose_json_file: str | None = None,
-    stdin_text: str | None = None,
-) -> Any | None:
-    if pose_json_text:
-        return parse_pose_payload_text(pose_json_text)
-    if pose_json_file:
-        return parse_pose_payload_text(Path(pose_json_file).read_text(encoding="utf-8"))
-    if stdin_text and stdin_text.strip():
-        return parse_pose_payload_text(stdin_text)
-    return None
-
-
-def extract_part_transform_from_payload(payload: Any, part_name: str) -> np.ndarray:
-    if isinstance(payload, dict):
-        if "base" in payload and isinstance(payload["base"], dict):
-            payload = payload["base"]
-        if part_name in payload:
-            return _as_transform4x4(payload[part_name], field_name=f"{part_name} transform")
-        available = sorted(str(key) for key in payload.keys())
-        raise ValueError(f"位姿载荷里找不到 {part_name}，可用键: {available}")
-    return _as_transform4x4(payload, field_name="pose payload")
 
 
 def model_axis_name_to_index(axis_name: str) -> int:
@@ -129,17 +87,26 @@ def compute_perpendicular_line_yaw_rad(reference_yaw_rad: float) -> float:
     return canonicalize_parallel_line_angle_rad(float(reference_yaw_rad) + math.pi / 2.0)
 
 
-def compute_tool_yaw_for_parallel_grasp_rad(part_long_axis_yaw_rad: float) -> float:
-    return normalize_angle_rad(float(part_long_axis_yaw_rad) + GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD)
+def compute_tool_yaw_for_parallel_grasp_rad(
+    part_long_axis_yaw_rad: float,
+    closing_direction_tool_rad: float = GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD,
+) -> float:
+    return normalize_angle_rad(float(part_long_axis_yaw_rad) + closing_direction_tool_rad)
 
 
-def compute_tool_yaw_for_perpendicular_grasp_rad(reference_yaw_rad: float) -> float:
+def compute_tool_yaw_for_perpendicular_grasp_rad(
+    reference_yaw_rad: float,
+    closing_direction_tool_rad: float = GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD,
+) -> float:
     closing_direction_yaw_rad = compute_perpendicular_line_yaw_rad(reference_yaw_rad)
-    return compute_tool_yaw_for_parallel_grasp_rad(closing_direction_yaw_rad)
+    return compute_tool_yaw_for_parallel_grasp_rad(closing_direction_yaw_rad, closing_direction_tool_rad)
 
 
-def compute_closing_direction_xy_for_tool_yaw_rad(tool_yaw_rad: float) -> np.ndarray:
-    angle = normalize_angle_rad(float(tool_yaw_rad) - GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD)
+def compute_closing_direction_xy_for_tool_yaw_rad(
+    tool_yaw_rad: float,
+    closing_direction_tool_rad: float = GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD,
+) -> np.ndarray:
+    angle = normalize_angle_rad(float(tool_yaw_rad) - closing_direction_tool_rad)
     return np.asarray([math.cos(angle), math.sin(angle)], dtype=np.float64)
 
 
@@ -191,6 +158,8 @@ def transform_point_from_part_frame_mm(transform: Any, point_xyz_mm: Any) -> np.
 
 
 def build_bbox_3d_from_obj(obj_path: str, *, scale_to_meters: float = 1e-3) -> np.ndarray:
+    import trimesh
+
     mesh = trimesh.load(obj_path, force="mesh")
     mesh.apply_scale(float(scale_to_meters))
     _, extents = trimesh.bounds.oriented_bounds(mesh)

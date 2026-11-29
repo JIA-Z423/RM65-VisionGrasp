@@ -8,23 +8,22 @@ from pathlib import Path
 import numpy as np
 
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
+ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from robot_control.part_grasp_utils import (
+from vision_grasp.geometry import (
     GRIPPER_CLOSING_DIRECTION_TOOL_OFFSET_RAD,
-    compute_centered_axis_coordinate_from_edge_inward_mm,
     compute_closing_direction_xy_for_tool_yaw_rad,
     compute_part_axis_yaw_rad,
     compute_part_long_axis_yaw_rad,
     compute_perpendicular_line_yaw_rad,
     compute_tool_yaw_for_parallel_grasp_rad,
     compute_tool_yaw_for_perpendicular_grasp_rad,
-    extract_part_transform_from_payload,
     transform_point_from_part_frame_mm,
     transform_translation_xy_mm,
 )
+from vision_grasp.grasp import GraspConfig, plan_grasp
 
 
 def _make_transform_with_axis_xy(
@@ -60,13 +59,20 @@ def _make_transform_with_axis_xy(
     return transform
 
 
-class PartGraspUtilsTests(unittest.TestCase):
-    def test_extract_part_transform_accepts_base_wrapped_payload(self) -> None:
+class GraspGeometryTests(unittest.TestCase):
+    def test_plan_uses_oriented_center_default_offset_and_perpendicular_direction(self) -> None:
         transform = np.eye(4, dtype=np.float64)
-        payload = {"base": {"Part_A": transform.tolist()}}
-        extracted = extract_part_transform_from_payload(payload, "Part_A")
-        self.assertEqual(extracted.shape, (4, 4))
-        self.assertAlmostEqual(extracted[0, 0], 1.0)
+        transform[:3, 3] = [0.25, -0.1, 0.07]
+        bbox = np.array([[-0.1, -0.01, -0.02], [0.1, 0.01, 0.02]])
+
+        plan = plan_grasp(transform, bbox, GraspConfig())
+        np.testing.assert_allclose(plan.target_pose[:5], [0.25, -0.13, 0.13, math.pi, 0.0])
+        np.testing.assert_allclose(plan.closing_direction_xy, [0.0, -1.0], atol=1e-12)
+        np.testing.assert_allclose([plan.pick.pose[2], plan.retreat.pose[2]], [0.02, 0.16])
+        return_above, release, retreat = plan.placeback(0.32, 0.21)
+        np.testing.assert_allclose(return_above.pose[:3], [0.32, 0.21, 0.16])
+        np.testing.assert_allclose(release.pose[:3], [0.32, 0.21, 0.02])
+        np.testing.assert_allclose(retreat.pose[:3], [0.32, 0.21, 0.16])
 
     def test_transform_translation_xy_mm_uses_meters(self) -> None:
         transform = np.eye(4, dtype=np.float64)

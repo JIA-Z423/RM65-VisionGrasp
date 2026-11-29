@@ -23,11 +23,6 @@ pip-wheel-metadata/
 
 # Native/CMake/CUDA build artifacts
 mycpp/build/
-bundlesdf/mycuda/build/
-bundlesdf/mycuda/**/*.so
-bundlesdf/mycuda/**/*.o
-bundlesdf/mycuda/**/*.cuo
-bundlesdf/mycuda/**/*.a
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
@@ -38,7 +33,6 @@ compile_commands.json
 *.dll
 
 # Local runtime outputs
-temp/torch_extensions_runtime/
 temp/*
 !temp/.gitkeep
 handeye_calibration/temp/*
