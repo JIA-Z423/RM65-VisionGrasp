@@ -1,10 +1,11 @@
-"""Run tracking, grasp preview or a single RM65 grasp."""
+"""Track an object or preview its pose for Revo1 grasp planning."""
 
 import argparse
 import logging
 import math
 import sys
 import time
+from dataclasses import asdict
 from pprint import pprint
 
 
@@ -23,15 +24,12 @@ def window_key(cv2, delay_ms):
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="python -m vision_grasp", description=__doc__)
-    parser.add_argument("mode", choices=("track", "preview", "grasp"))
+    parser.add_argument("mode", choices=("track", "preview"))
     parser.add_argument("--config", help="YAML file (default: config.example.yaml)")
     parser.add_argument("--target", help="Target name from targets in the YAML file")
     parser.add_argument("--frame", choices=("camera", "base"), default="camera",
                         help="Coordinate frame printed by track (default: camera)")
     parser.add_argument("--headless", action="store_true", help="Omit the OpenCV window")
-    parser.add_argument("--approach-only", action="store_true",
-                        help="Plan or execute only the move above the target")
-    parser.add_argument("--execute", action="store_true", help="Enable a real RM65 grasp")
     return parser
 
 
@@ -52,16 +50,20 @@ def load_handeye(path):
     return transform
 
 
-def print_poses(estimate, T_base_camera=None):
-    import numpy as np
-
+def poses_in_frame(estimate, T_base_camera):
     from handeye_calibration.handeye_runtime import apply_base_camera_transform
 
-    reference = "camera" if T_base_camera is None else "base"
+    poses = estimate.T_camera_object, estimate.T_camera_bbox
+    if T_base_camera is None:
+        return poses
+    return tuple(apply_base_camera_transform(T_base_camera, pose) for pose in poses)
+
+
+def print_poses(poses, reference):
+    import numpy as np
+
     with np.printoptions(precision=5, suppress=True):
-        for frame, transform in (("object", estimate.T_camera_object), ("bbox", estimate.T_camera_bbox)):
-            if T_base_camera is not None:
-                transform = apply_base_camera_transform(T_base_camera, transform)
+        for frame, transform in zip(("object", "bbox"), poses):
             print(f"T_{reference}_{frame} [m]\n{transform}", flush=True)
 
 
@@ -70,6 +72,7 @@ def run_vision(config, target_name, target, *, tracking, show_window, T_base_cam
     from .detection import DetectorSegmenter
     from .pose import PoseTracker
 
+    reference = "camera" if T_base_camera is None else "base"
     if show_window:
         import cv2
 
@@ -103,7 +106,7 @@ def run_vision(config, target_name, target, *, tracking, show_window, T_base_cam
                     if not tracking and now < deadline:
                         return estimate
                     if tracking and now >= next_print:
-                        print_poses(estimate, T_base_camera)
+                        print_poses(poses_in_frame(estimate, T_base_camera), reference)
                         next_print = now + 1.0
 
             if show_window:
@@ -117,47 +120,33 @@ def run_vision(config, target_name, target, *, tracking, show_window, T_base_cam
 
 def run(args, config, target_name, target):
     tracking = args.mode == "track"
-    show_window = not args.headless and args.mode != "grasp"
+    show_window = not args.headless
     if show_window:
         import cv2
 
     T_base_camera = None
     if not tracking or args.frame == "base":
         T_base_camera = load_handeye(config["handeye_result"])
-    if not tracking:
-        from gripper_control.dh_gripper import DHGripperConfig
-
-        from .grasp import GraspConfig, plan_grasp
-        from .robot import GripperActionConfig, RobotConfig, execute_grasp
-
-        robot = RobotConfig(**config["robot"])
-        if args.execute and not robot.host:
-            raise ValueError("Set robot.host in the YAML before using grasp --execute")
-        grasp = GraspConfig(**config["grasp"])
-        gripper = DHGripperConfig(rm_host=robot.host, rm_port=robot.port,
-                                  thread_mode=robot.thread_mode, log_level=robot.log_level,
-                                  **config["gripper"])
-        actions = GripperActionConfig(**config["gripper_actions"])
-
     try:
         estimate = run_vision(config, target_name, target, tracking=tracking,
                               show_window=show_window, T_base_camera=T_base_camera)
         if tracking or estimate is None:
             return 0
 
-        from handeye_calibration.handeye_runtime import apply_base_camera_transform
+        from .grasp import GraspObservation, plan_grasp
 
-        print_poses(estimate, T_base_camera)
-        T_base_bbox = apply_base_camera_transform(T_base_camera, estimate.T_camera_bbox)
-        plan = plan_grasp(T_base_bbox, estimate.bbox_3d, grasp, motion=robot.motion, speed=robot.speed)
-        print(f"{target_name} | work: {robot.work_frame} | tool: {robot.tool_frame}")
+        T_base_object, T_base_bbox = poses_in_frame(estimate, T_base_camera)
+        print_poses((T_base_object, T_base_bbox), "base")
+        plan = plan_grasp(GraspObservation(target_name, T_base_object, T_base_bbox, estimate.bbox_3d))
+        print(f"{target_name} | grasp planning pending")
         if estimate.detection is not None:
             print(f"YOLO confidence: {estimate.detection.confidence:.3f}")
-        pprint(plan.to_dict(approach_only=args.approach_only), sort_dicts=False)
-        if args.execute:
-            execute_grasp(plan, robot, gripper, actions, approach_only=args.approach_only)
-            print("RM65 execution completed.")
-        elif show_window:
+        pprint({
+            "hand_joint_targets_deg": asdict(plan.hand_joint_targets_deg),
+            "tcp_pose_m_rad": plan.tcp_pose_m_rad,
+            "arm_waypoints_m_rad": plan.arm_waypoints_m_rad,
+        }, sort_dicts=False)
+        if show_window:
             key = window_key(cv2, 100)
             while key not in (ord("q"), 27):
                 key = window_key(cv2, 100)
@@ -170,14 +159,7 @@ def run(args, config, target_name, target):
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.execute != (args.mode == "grasp"):
-        parser.error("Only grasp --execute enables motion. Use preview to inspect a plan.")
-    if args.approach_only and args.mode == "track":
-        parser.error("--approach-only requires preview or grasp --execute")
-
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
-    if args.execute:
-        logging.getLogger("vision_grasp.robot").setLevel(logging.INFO)
 
     try:
         from .config import DEFAULT_CONFIG, load_config

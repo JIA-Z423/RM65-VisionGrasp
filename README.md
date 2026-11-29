@@ -1,23 +1,24 @@
-# RM65 VisionGrasp
+# RM65 VisionGrasp · Revo1 Touch
 
-使用 Azure Kinect 的 RGB-D 图像，用 YOLO 检测指定零件、SAM 从检测框生成掩码，再由 FoundationPose 注册并逐帧跟踪 6D 位姿。抓取入口通过手眼标定将检测结果转换到 RM65 Base，按原有策略规划并控制 RM65 和 DH 夹爪。
+`revo1` 分支面向 RM65 与 BrainCo Revo1 触觉版灵巧手。使用 Azure Kinect RGB-D、YOLO、SAM 和 FoundationPose 定位零件，并通过手眼标定将 6D 位姿转换到 RM65 `Base`。当前可实时追踪、预览和向后续抓取规划提供定位结果。抓取姿态、机械臂路径、六关节目标及触觉数据接口均处于预留阶段。
 
 ```text
 Azure Kinect RGB-D → YOLO → SAM → FoundationPose
-        → T_base_camera → 抓取规划 → RM65 官方 SDK + DH Modbus RTU
+        → T_base_camera → Revo1 抓取规划输入
 ```
 
 ## 项目结构
 
 | 路径 | 职责 |
 | --- | --- |
-| `vision_grasp/__main__.py` | 统一入口，提供 `track`、`preview`、`grasp` 三种模式 |
-| `vision_grasp/config.py`、`config.example.yaml` | 加载和集中配置相机、模型、手眼、零件、抓取及两套执行硬件参数 |
+| `vision_grasp/__main__.py` | 统一入口，提供 `track` 和 `preview` |
+| `vision_grasp/config.py`、`config.example.yaml` | 加载相机、模型、手眼、零件、RM65 和 Revo1 参数 |
 | `vision_grasp/camera.py` | Azure Kinect 同步取帧，使用 SDK 将深度对齐到彩色图，统一校正、缩放和单位 |
 | `vision_grasp/detection.py` | 按配置的类别 ID 选取 YOLO 框，调用 SAM 分割 |
 | `vision_grasp/pose.py`、`vision_grasp/visualization.py` | FoundationPose 注册和基础追踪，在同一窗口绘制检测框、掩码及投影包围盒 |
-| `vision_grasp/grasp.py`、`vision_grasp/geometry.py` | 计算包围盒 XY 主轴、夹爪方向、TCP 和各阶段目标 |
-| `vision_grasp/robot.py`、`gripper_control/` | RM65 坐标系和 IK 预检查、运动执行、DH 寄存器控制及独立夹爪工具 |
+| `vision_grasp/grasp.py` | 定位结果结构 `GraspObservation`，以及预留关节目标、TCP 和路径的 `GraspPlan` |
+| `vision_grasp/robot.py` | RM65 官方 SDK 会话、状态读取、坐标系检查和候选位姿逆解预检查 |
+| `vision_grasp/revo1.py` | Revo1 Touch 串口配置、只读设备识别、六个主动关节目标及预留触觉接口 |
 | `handeye_calibration/` | 保留相机标定、手眼样本采集、计算和验证工具，以及运行时矩阵计算 |
 | `estimater.py`、`Utils.py`、`datareader.py`、`learning/`、`mycpp/` | FoundationPose 估计器、网络、几何及原生扩展 |
 | `segment-anything/`、`ultralytics-main/` | SAM 和 Ultralytics 8.3.218 源码 |
@@ -28,8 +29,8 @@ Azure Kinect RGB-D → YOLO → SAM → FoundationPose
 基线为 Linux、Python 3.10、NVIDIA GPU、CUDA Toolkit 11.8 和相应驱动。Azure Kinect 需要 Sensor SDK（`libk4a`）与 USB/udev 访问权限，可用 `k4aviewer` 检查取流。图形预览需要可用的 OpenCV GUI 会话。
 
 ```bash
-git clone https://github.com/JIA-Z423/RM65-VisionGrasp.git
-cd RM65-VisionGrasp
+git clone --branch revo1 https://github.com/JIA-Z423/RM65-VisionGrasp.git RM65-VisionGrasp-Revo1
+cd RM65-VisionGrasp-Revo1
 
 sudo apt install build-essential gcc-11 g++-11 cmake ninja-build \
   libboost-all-dev libeigen3-dev libgl1 libglib2.0-0 libegl1-mesa libxrender1 libxext6
@@ -57,10 +58,18 @@ cmake --build mycpp/build -j2
 python -c "from mycpp.build.mycpp import cluster_poses"
 ```
 
-FoundationPose 注册依赖 `mycpp.cluster_poses`。真实执行、夹爪操作和手眼采集还需安装与控制器匹配的睿尔曼官方 Python SDK。以下命令仅验证能否导入。
+FoundationPose 注册依赖 `mycpp.cluster_poses`。已有 Git Worktree 可直接使用。权重、`config.local.yaml` 和 `mycpp/build/` 是各工作目录的本地文件。新 Worktree 可在配置中使用已有权重的绝对路径，并单独编译 `mycpp`。
+
+RM65 状态查询、逆解预检查和手眼样本采集需要与现场控制器匹配的睿尔曼官方 Python SDK。以下命令仅验证能否导入。
 
 ```bash
 python -c "from Robotic_Arm.rm_robot_interface import RoboticArm"
+```
+
+显式查询灵巧手身份时才需要 BrainCo 官方 Python SDK。适配器使用 2.x 接口，以下命令为官方文档给出的安装版本。 [BrainCo SDK 安装说明](https://www.brainco-hz.com/docs/revolimb-hand/revo1/get_sdk.html)
+
+```bash
+python -m pip install 'bc-stark-sdk==2.0.9'
 ```
 
 ## 配置现场参数
@@ -69,7 +78,7 @@ python -c "from Robotic_Arm.rm_robot_interface import RoboticArm"
 cp config.example.yaml config.local.yaml
 ```
 
-相对路径以 YAML 文件所在目录为基准。`config.local.yaml` 不进入 Git。示例中的标定和抓取参数来自原实验场景，接入实机时要逐项核对。
+视觉资源相对路径以 YAML 文件所在目录为基准。`config.local.yaml` 不进入 Git。示例中的标定参数沿用原实验场景。换装后复核手眼结果，并单独标定 Revo1 工具坐标系与 TCP。
 
 | 配置 | 操作 |
 | --- | --- |
@@ -78,11 +87,10 @@ cp config.example.yaml config.local.yaml
 | `handeye_result` | 指向固定相机到机械臂 Base 的标定结果，矩阵为 `T_base_camera`。换相机、安装位姿或末端后，重新采集并验证。 |
 | `detection`、`pose` | 按 [权重说明](weights/README.md) 放置 YOLO、SAM、FoundationPose scorer/refiner 权重。权重路径、模型配置和推理参数均可在 YAML 中设置。 |
 | `targets`、`default_target` | 每个零件填写 YOLO 的数字 `class_id`、CAD `mesh_path` 和转米比例 `mesh_scale`。仓库零件以毫米为单位，比例为 `0.001`。如果 CAD 有已知旋转对称性，可填写 `symmetries` 为一组 4×4 齐次矩阵。 |
-| `grasp` | 设定 Base 下的 XY 补偿、三个 TCP 绝对高度（单位 mm）及工具坐标系内夹爪闭合角。默认 XY 补偿为 `(0, -30)`，上方、下探、回撤分别为 `130 / 20 / 160` mm。 |
-| `robot` | 填写控制器 `host`，核对端口、工作坐标系 `Base`、工具坐标系 `Arm_Tip`、运动类型和速度。若更改工作坐标系名称，该坐标系的原点和轴向仍须与标定所用 Base 一致。运动按阻塞调用顺序执行。 |
-| `gripper`、`gripper_actions` | 核对 Modbus 端口、波特率、设备地址、行程、夹持力、速度、初始化模式和超时。 |
+| `robot` | 显式查询时填写 RM65 控制器 `host`，核对端口与当前工作坐标系 `Base`。`tool_frame: null` 可查看当前工具名称，使用逆解预检查前应填写已标定的 Revo1 工具坐标系。 |
+| `revo1` | 触觉版通过本机 USB–RS-485 适配器使用 Modbus RTU。填写 `port`（例如 `/dev/serial/by-id/...`）、`baudrate` 和 `slave_id`。示例波特率为 `115200`，从站 ID 为 `1`，以设备实际配置为准。 |
 
-彩色相机标定、手眼采集、求解与一致性验证见 [手眼标定操作说明](handeye_calibration/手眼标定代码说明.md) 和 [相机标定说明](handeye_calibration/相机标定说明.md)。更新配置后，先用标定工具确认 `T_base_camera`。独立标定采集工具沿用控制器状态读取接口。
+更新配置后，可用现有标定工具验证 `T_base_camera`。 [相机与手眼标定原理及流程](doc/相机与手眼标定.md)
 
 ## 运行流程
 
@@ -93,9 +101,9 @@ python -m vision_grasp track --config config.local.yaml --target combustion_lini
 python -m vision_grasp track --config config.local.yaml --target combustion_lining --frame base
 ```
 
-每次运行选择一个配置内的零件。同类有多个检测时使用置信度最高的框。首次由 YOLO 和 SAM 提供掩码，随后调用 FoundationPose 的 `track_one`。位姿失效时重新检测，按 `r` 可主动重新注册。按 `q`、Esc 或 Ctrl+C 退出。无桌面可添加 `--headless`。预览和执行通过 `pose_timeout_s` 限制等待位姿的时间，默认 90 秒。
+每次运行选择一个配置内的零件。同类有多个检测时使用置信度最高的框。首次由 YOLO 和 SAM 提供掩码，随后调用 FoundationPose 的 `track_one`。位姿失效时重新检测，按 `r` 可主动重新注册。按 `q`、Esc 或 Ctrl+C 退出。无桌面可添加 `--headless`。预览通过 `pose_timeout_s` 限制等待位姿的时间，默认 90 秒。
 
-输出的 `T_camera_object` 表示 CAD 原点的位姿，`T_camera_bbox` 表示 CAD 有向包围盒的中心和坐标轴。带 `--frame base` 时，分别左乘 `T_base_camera` 得到 Base 下的位姿。矩阵平移分量单位为米。抓取使用 `T_base_bbox` 和对应包围盒角点。
+输出的 `T_camera_object` 表示 CAD 原点的位姿，`T_camera_bbox` 表示 CAD 有向包围盒的中心和坐标轴。带 `--frame base` 时，分别左乘 `T_base_camera` 得到 Base 下的位姿。矩阵平移分量单位为米。
 
 ### 2. 抓取预览
 
@@ -103,31 +111,50 @@ python -m vision_grasp track --config config.local.yaml --target combustion_lini
 python -m vision_grasp preview --config config.local.yaml --target combustion_lining
 ```
 
-预览重新采集并注册目标，冻结当前图像的 3D 框和初始化分割，打印主轴、夹爪朝向、补偿后中心和运动计划。该模式无需 RM65 连接，也无需填写 `robot.host`。回放位置来自实际执行前的 TCP XY，预览会说明位置来源。设定 `--headless` 后，打印计划即退出。可加 `--approach-only` 只预览上方到位。
+预览重新采集并注册目标，冻结当前图像的 3D 框和初始化分割，输出 `T_base_object`、`T_base_bbox`。`GraspObservation` 将这两个位姿、目标名称和包围盒局部边界传给 `plan_grasp()`。当前六个角度和候选 TCP 均显示为 `None`，机械臂路径为空。`track` 和 `preview` 都可在 RM65 与灵巧手断开的状态下运行。加 `--headless` 后，预览打印数据即退出。
 
-### 3. 单次实际执行
+## 硬件 Python 接口
 
-执行前核对急停、工作空间、工装、目标稳定性、TCP、手眼标定和三个高度。先运行预览，第一次实机联调使用现场确认过的低速和上方到位模式。
+### Revo1 Touch
 
-```bash
-python -m vision_grasp grasp --config config.local.yaml --target combustion_lining --execute --approach-only
-python -m vision_grasp grasp --config config.local.yaml --target combustion_lining --execute
+`Revo1Hand.read_device_info()` 使用配置的 RS-485 串口读取型号、序列号和固件版本，确认 SDK 识别为 `Revo1Touch` 后释放连接。配置 `revo1.port` 后可单独调用。
+
+```python
+import asyncio
+
+from vision_grasp.config import load_config
+from vision_grasp.revo1 import Revo1Config, Revo1Hand
+
+config = load_config("config.local.yaml")
+hand = Revo1Hand(Revo1Config(**config["revo1"]))
+print(asyncio.run(hand.read_device_info()))
 ```
 
-入口在本进程内取得新 RGB-D 位姿、完成计划，并在运动前释放相机。执行时切换并确认工作与工具坐标系，读取起始 TCP 和关节角，预检查各阶段 IK。原 yaw 无解时尝试 yaw + 180°。默认流程是上方到位、张开、直线下探、夹持并确认检测到物体、直线回撤，再移回起始 TCP 的 XY，下降、打开释放、回撤。控制器报告错误、IK 无解或夹持失败时停止后续动作。
+`Revo1JointTargets` 按拇指屈伸、拇指内收外展、食指、中指、无名指和小指的顺序保存六个主动关节的目标角，单位为度，默认均为 `None`。BrainCo Python SDK 的位置值使用 0–1000，触觉版 Modbus 位置值使用 0–100。当前代码只校验目标角的范围，角度到设备位置的转换待实机标定后实现。`set_joint_targets()` 和 `read_tactile()` 当前均抛出 `NotImplementedError`。 [BrainCo 产品参数](https://www.brainco-hz.com/docs/revolimb-hand/revo1/parameters.html) · [Python SDK](https://www.brainco-hz.com/docs/revolimb-hand/revo1/python_sdk.html) · [触觉版 Modbus 协议](https://www.brainco-hz.com/docs/revolimb-hand/revo1/modbus_touch.html)
 
-夹爪可通过独立的 [夹爪工具](gripper_control/README.md) 读取状态或单独操作。
+### RM65
+
+`RM65.read_state()` 验证控制器状态及配置的坐标系，并读取关节角和 TCP。`precheck_ik()` 接收调用方提供的 TCP 候选位姿，逐个求逆解。它使用当前关节角作为第一个种子，再用前一个解作为下一姿态的种子。TCP 格式为 `(x, y, z, rx, ry, rz)`，单位为米和弧度。控制接口当前用于读取和检查，运动执行尚未接入。
+
+```python
+from vision_grasp.config import load_config
+from vision_grasp.robot import RM65, RobotConfig
+
+config = load_config("config.local.yaml")
+with RM65(RobotConfig(**config["robot"])) as arm:
+    print(arm.read_state())
+```
+
+后续开发包括从 `GraspObservation` 生成候选手型和 TCP、校准角度与设备位置的对应关系、验证机械臂路径和运行条件，以及接入触觉采集与反馈。
 
 ## 开发检查
 
 ```bash
 python -m vision_grasp --help
-python -m compileall -q vision_grasp handeye_calibration gripper_control learning estimater.py
-python -m unittest discover -s tests
-python -m unittest discover -s gripper_control/tests
+python -m compileall -q vision_grasp handeye_calibration learning estimater.py
 python -m unittest discover -s handeye_calibration/tests
 ```
 
-硬件无关的检查覆盖抓取几何、夹爪协议和手眼工具。Kinect 同步取流、光学对齐、实际模型推理、现场标定、RM65 可达性和夹持放置效果需结合设备验证。
+当前检查可使用相机与 SDK 替身验证位姿传递、端口释放、坐标系检查及运动接口的占位行为。现场需验证 Kinect 取流与对齐、模型推理、手眼结果、Revo1 型号与连接参数，以及 RM65 工具坐标系和 TCP。
 
 上游项目：[FoundationPose](https://github.com/NVlabs/FoundationPose)、[Segment Anything](https://github.com/facebookresearch/segment-anything)、[Ultralytics](https://github.com/ultralytics/ultralytics)。
