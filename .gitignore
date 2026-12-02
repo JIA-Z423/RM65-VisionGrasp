@@ -78,13 +78,19 @@ weights/**/*.engine
 *.pcd
 *.ply
 
-# Local machine configuration and secrets
+# Local configuration and API credentials
 .env
 .env.*
 !.env.example
+.envrc
 *.local.yaml
 *.local.yml
+*.local.json
 *.secret.*
+api_key.txt
+api_keys.txt
+api_key.json
+api_keys.json
 
 # Assistant/local workspace metadata
 .codex/

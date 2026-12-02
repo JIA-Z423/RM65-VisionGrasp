@@ -1,9 +1,9 @@
 # RM65 VisionGrasp · Revo1 Touch
 
-`revo1` 分支面向 RM65 与 BrainCo Revo1 触觉版灵巧手。使用 Azure Kinect RGB-D、YOLO、SAM 和 FoundationPose 定位零件，并通过手眼标定将 6D 位姿转换到 RM65 `Base`。当前可实时追踪、预览和向后续抓取规划提供定位结果。抓取姿态、机械臂路径、六关节目标及触觉数据接口均处于预留阶段。
+`revo1` 分支面向 RM65 与 BrainCo Revo1 触觉版灵巧手。使用 Azure Kinect RGB-D、YOLO、SAM 和 FoundationPose 定位零件，并通过手眼标定将 6D 位姿转换到 RM65 `Base`。可切换到 VLM 模式，按自然语言任务选择工具并定位可握持部件。当前可实时追踪、预览和向后续抓取规划提供定位结果。抓取姿态、机械臂路径、六关节目标及触觉数据接口均处于预留阶段。
 
 ```text
-Azure Kinect RGB-D → YOLO → SAM → FoundationPose
+Azure Kinect RGB-D → YOLO 或 VLM → SAM → FoundationPose
         → T_base_camera → Revo1 抓取规划输入
 ```
 
@@ -14,7 +14,8 @@ Azure Kinect RGB-D → YOLO → SAM → FoundationPose
 | `vision_grasp/__main__.py` | 统一入口，提供 `track` 和 `preview` |
 | `vision_grasp/config.py`、`config.example.yaml` | 加载相机、模型、手眼、零件、RM65 和 Revo1 参数 |
 | `vision_grasp/camera.py` | Azure Kinect 同步取帧，使用 SDK 将深度对齐到彩色图，统一校正、缩放和单位 |
-| `vision_grasp/detection.py` | 按配置的类别 ID 选取 YOLO 框，调用 SAM 分割 |
+| `vision_grasp/detection.py` | 按配置的类别 ID 选取 YOLO 框，供两种感知模式使用的 SAM 分割 |
+| `vision_grasp/vlm.py`、`vision_grasp/perception.py` | VLM 工具选择及局部部件定位、独立图片测试、注册与追踪调度 |
 | `vision_grasp/pose.py`、`vision_grasp/visualization.py` | FoundationPose 注册和基础追踪，在同一窗口绘制检测框、掩码及投影包围盒 |
 | `vision_grasp/grasp.py` | 定位结果结构 `GraspObservation`，以及预留关节目标、TCP 和路径的 `GraspPlan` |
 | `vision_grasp/robot.py` | RM65 官方 SDK 会话、状态读取、坐标系检查和候选位姿逆解预检查 |
@@ -93,6 +94,8 @@ cp config.example.yaml config.local.yaml
 更新配置后，可用现有标定工具验证 `T_base_camera`。 [相机与手眼标定原理及流程](doc/相机与手眼标定.md)
 
 ## 运行流程
+
+以下为默认 YOLO 模式。VLM 配置、独立测试和工具部件追踪参见 [多模态大模型可供性感知与工具抓取使用说明](doc/多模态大模型可供性感知与工具抓取使用说明.md)。
 
 ### 1. 实时追踪
 

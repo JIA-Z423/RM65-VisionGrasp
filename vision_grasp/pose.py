@@ -125,30 +125,40 @@ class PoseTracker:
     def update(
         self, frame: Frame, intrinsics: np.ndarray, detector: DetectorSegmenter, class_id: int
     ) -> PoseEstimate | None:
+        if self._estimator.pose_last is not None:
+            return self.track(frame, intrinsics)
+        if not frame.depth_m.any():
+            return None
+        detection = detector.find(frame, class_id)
+        if detection is None:
+            return None
+        return self.register(frame, intrinsics, detection)
+
+    def register(self, frame: Frame, intrinsics: np.ndarray, detection: Segmentation) -> PoseEstimate | None:
+        if np.count_nonzero(detection.mask & (frame.depth_m >= 0.1)) < 4:
+            return None
+        pose = self._estimator.register(
+            K=intrinsics,
+            rgb=frame.color_rgb,
+            depth=frame.depth_m,
+            ob_mask=detection.mask,
+            iteration=self._estimation_iterations,
+        )
+        # FoundationPose can return a translation-only fallback without initializing tracking.
+        if self._estimator.pose_last is None:
+            return None
+        return self._make_estimate(frame, intrinsics, pose, detection)
+
+    def track(self, frame: Frame, intrinsics: np.ndarray) -> PoseEstimate | None:
         if not frame.depth_m.any():
             self.reset()
             return None
+        pose = self._estimator.track_one(
+            rgb=frame.color_rgb, depth=frame.depth_m, K=intrinsics, iteration=self._tracking_iterations
+        )
+        return self._make_estimate(frame, intrinsics, pose, None)
 
-        detection = None
-        if self._estimator.pose_last is None:
-            detection = detector.find(frame, class_id)
-            if detection is None or np.count_nonzero(detection.mask & (frame.depth_m >= 0.1)) < 4:
-                return None
-            pose = self._estimator.register(
-                K=intrinsics,
-                rgb=frame.color_rgb,
-                depth=frame.depth_m,
-                ob_mask=detection.mask,
-                iteration=self._estimation_iterations,
-            )
-            # FoundationPose can return a translation-only fallback without initializing tracking.
-            if self._estimator.pose_last is None:
-                return None
-        else:
-            pose = self._estimator.track_one(
-                rgb=frame.color_rgb, depth=frame.depth_m, K=intrinsics, iteration=self._tracking_iterations
-            )
-
+    def _make_estimate(self, frame, intrinsics, pose, detection):
         bbox_pose = pose @ self._T_object_bbox
         pixels = project_points(self._corners, bbox_pose, intrinsics)
         if not np.isfinite(pose).all() or pixels is None or not np.isfinite(pixels).all():

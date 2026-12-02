@@ -6,6 +6,7 @@ import math
 import sys
 import time
 from dataclasses import asdict
+from pathlib import Path
 from pprint import pprint
 
 
@@ -26,7 +27,11 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="python -m vision_grasp", description=__doc__)
     parser.add_argument("mode", choices=("track", "preview"))
     parser.add_argument("--config", help="YAML file (default: config.example.yaml)")
-    parser.add_argument("--target", help="Target name from targets in the YAML file")
+    parser.add_argument("--detector", choices=("yolo", "vlm"), default="yolo", help="Detection mode (default: yolo)")
+    parser.add_argument("--target", help="YOLO target name from targets in the YAML file")
+    task = parser.add_mutually_exclusive_group()
+    task.add_argument("--task", help="Natural-language task for VLM detection")
+    task.add_argument("--task-file", type=Path, help="UTF-8 VLM task file, re-read during vision")
     parser.add_argument("--frame", choices=("camera", "base"), default="camera",
                         help="Coordinate frame printed by track (default: camera)")
     parser.add_argument("--headless", action="store_true", help="Omit the OpenCV window")
@@ -67,10 +72,8 @@ def print_poses(poses, reference):
             print(f"T_{reference}_{frame} [m]\n{transform}", flush=True)
 
 
-def run_vision(config, target_name, target, *, tracking, show_window, T_base_camera):
+def run_vision(config, session, *, tracking, show_window, T_base_camera, read_task=None):
     from .camera import KinectCamera
-    from .detection import DetectorSegmenter
-    from .pose import PoseTracker
 
     reference = "camera" if T_base_camera is None else "base"
     if show_window:
@@ -82,29 +85,36 @@ def run_vision(config, target_name, target, *, tracking, show_window, T_base_cam
     if not math.isfinite(timeout_s) or timeout_s <= 0:
         raise ValueError("pose_timeout_s must be a positive, finite number")
 
-    detector = DetectorSegmenter(**config["detection"])
-    tracker = PoseTracker(target.mesh_path, mesh_scale=target.mesh_scale,
-                          symmetries=target.symmetries, **config["pose"])
+    subject = session.target_name if read_task is None else "the tool part selected by VLM"
     with KinectCamera(**config["camera"]) as camera:
         if show_window:
             cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         if tracking:
-            print(f"Tracking {target_name}. Press Ctrl+C to quit.", flush=True)
+            print(f"Tracking {subject}. Press Ctrl+C to quit.", flush=True)
         else:
-            print(f"Waiting for a fresh pose of {target_name} (up to {timeout_s:g} s)", flush=True)
+            print(f"Waiting for a fresh pose of {subject} (up to {timeout_s:g} s)", flush=True)
 
         deadline = time.monotonic() + timeout_s if not tracking else math.inf
         next_print = 0.0
         while time.monotonic() < deadline:
             frame = camera.read()
             if frame is not None:
-                estimate = tracker.update(frame, camera.intrinsics, detector, target.class_id)
+                if read_task is None:
+                    estimate = session.update(frame, camera.intrinsics)
+                else:
+                    task = read_task()
+                    estimate = session.update(frame, camera.intrinsics, task)
+                    if estimate is not None and read_task() != task:
+                        session.reset()
+                        estimate = None
+                    if estimate is not None and estimate.detection is not None:
+                        print(f"VLM registered {session.target_name}", flush=True)
                 if show_window:
-                    cv2.imshow(WINDOW, draw_pose(frame, camera.intrinsics, estimate, target_name))
+                    cv2.imshow(WINDOW, draw_pose(frame, camera.intrinsics, estimate, session.target_name or "VLM"))
                 if estimate is not None:
                     now = time.monotonic()
                     if not tracking and now < deadline:
-                        return estimate
+                        return session.target_name, estimate
                     if tracking and now >= next_print:
                         print_poses(poses_in_frame(estimate, T_base_camera), reference)
                         next_print = now + 1.0
@@ -114,11 +124,24 @@ def run_vision(config, target_name, target, *, tracking, show_window, T_base_cam
                 if key in (ord("q"), 27):
                     return None
                 if key == ord("r"):
-                    tracker.reset()
-        raise TimeoutError(f"No usable pose for {target_name} within {timeout_s:g} seconds")
+                    session.reset()
+        raise TimeoutError(f"No usable pose for {subject} within {timeout_s:g} seconds")
 
 
-def run(args, config, target_name, target):
+def _task_reader(args):
+    def read_task():
+        raw = args.task if args.task_file is None else args.task_file.expanduser().read_text(encoding="utf-8")
+        task = raw.strip()
+        if not task:
+            raise ValueError("VLM 任务指令不能为空")
+        return task
+
+    return read_task
+
+
+def run(args, config):
+    from .perception import VLMTracking, YOLOTracking
+
     tracking = args.mode == "track"
     show_window = not args.headless
     if show_window:
@@ -128,18 +151,30 @@ def run(args, config, target_name, target):
     if not tracking or args.frame == "base":
         T_base_camera = load_handeye(config["handeye_result"])
     try:
-        estimate = run_vision(config, target_name, target, tracking=tracking,
-                              show_window=show_window, T_base_camera=T_base_camera)
-        if tracking or estimate is None:
+        read_task = None
+        if args.detector == "vlm":
+            read_task = _task_reader(args)
+            read_task()
+            session = VLMTracking(config)
+        else:
+            target_name = args.target or config["default_target"]
+            targets = config["targets"]
+            if target_name not in targets:
+                raise ValueError(f"Unknown target {target_name!r}. Available: {', '.join(targets)}")
+            session = YOLOTracking(config, target_name, targets[target_name])
+        result = run_vision(config, session, tracking=tracking, show_window=show_window,
+                            T_base_camera=T_base_camera, read_task=read_task)
+        if tracking or result is None:
             return 0
 
+        target_name, estimate = result
         from .grasp import GraspObservation, plan_grasp
 
         T_base_object, T_base_bbox = poses_in_frame(estimate, T_base_camera)
         print_poses((T_base_object, T_base_bbox), "base")
         plan = plan_grasp(GraspObservation(target_name, T_base_object, T_base_bbox, estimate.bbox_3d))
         print(f"{target_name} | grasp planning pending")
-        if estimate.detection is not None:
+        if estimate.detection is not None and estimate.detection.confidence is not None:
             print(f"YOLO confidence: {estimate.detection.confidence:.3f}")
         pprint({
             "hand_joint_targets_deg": asdict(plan.hand_joint_targets_deg),
@@ -159,16 +194,18 @@ def run(args, config, target_name, target):
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    has_task = args.task is not None or args.task_file is not None
+    if args.detector == "vlm" and (args.target is not None or not has_task):
+        parser.error("--detector vlm requires --task or --task-file and selects its target from tool_parts")
+    if args.detector == "yolo" and has_task:
+        parser.error("--task and --task-file require --detector vlm")
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
 
     try:
         from .config import DEFAULT_CONFIG, load_config
 
-        config = load_config(args.config or DEFAULT_CONFIG)
-        target_name = args.target or config["default_target"]
-        if target_name not in config["targets"]:
-            raise ValueError(f"Unknown target {target_name!r}. Available: {', '.join(config['targets'])}")
-        return run(args, config, target_name, config["targets"][target_name])
+        config = load_config(args.config or DEFAULT_CONFIG, include_vlm=args.detector == "vlm")
+        return run(args, config)
     except KeyboardInterrupt:
         return 130
     except (ImportError, OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
